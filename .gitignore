@@ -16,3 +16,28 @@ web-build/
 
 # Temporary files created by Metro to check the health of the file watcher
 .metro-health-check*
+
+# Android/Gradle
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+local.properties
+.gradle/
+.idea/
+*.iml
+*.hprof
+.cxx/
+.kotlin/
+captures/
+output.json
+release.keystore
+google-services.json
+GoogleService-Info.plist
+
+# Gradle files
+build/
+gradle-app.setting
+!gradle-wrapper.jar
+.gradletasknamecache
