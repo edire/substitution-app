@@ -58,11 +58,17 @@ export default function StatsScreen() {
       return (playerStats?.secondsPlayed || 0) > 0;
     }).length;
 
+    const hatTricks = playerGames.filter(game => {
+      const playerStats = game.playerStats.find(ps => ps.playerId === player.id);
+      return (playerStats?.goalsScored || 0) >= 3;
+    }).length;
+
     return {
       ...player,
       seasonTotalSeconds,
       seasonGoals,
       totalGames: gamesPlayed,
+      hatTricks,
     };
   });
 
@@ -165,7 +171,7 @@ export default function StatsScreen() {
             <View style={styles.playerInfo}>
               <Text style={styles.playerName}>{player.name}</Text>
               <Text style={styles.playerStats}>
-                Time: {formatDuration(player.seasonTotalSeconds)} | Goals: {player.seasonGoals} | Games: {player.totalGames}
+                Time: {formatDuration(player.seasonTotalSeconds)} | Goals: {player.seasonGoals} | Games: {player.totalGames} | Hat Tricks: {player.hatTricks}
               </Text>
             </View>
           </View>

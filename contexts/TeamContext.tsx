@@ -17,6 +17,7 @@ interface TeamContextValue {
   setPlayerSeasonGoals: (teamId: string, playerId: string, totalGoals: number) => Promise<void>;
   incrementPlayerGoals: (teamId: string, playerId: string) => Promise<void>;
   addGameRecord: (teamId: string, playerStats: PlayerGameStats[]) => Promise<void>;
+  upsertGameRecord: (teamId: string, gameId: string, date: number, playerStats: PlayerGameStats[]) => Promise<void>;
   updateGameRecord: (teamId: string, gameId: string, playerStats: PlayerGameStats[]) => Promise<void>;
   deleteGameRecord: (teamId: string, gameId: string) => Promise<void>;
   resetTeamTimers: (teamId: string) => Promise<void>;
@@ -246,6 +247,29 @@ export function TeamProvider({ children }: { children: ReactNode }) {
     console.log('Game record saved to team');
   }
 
+  async function upsertGameRecord(
+    teamId: string,
+    gameId: string,
+    date: number,
+    playerStats: PlayerGameStats[]
+  ): Promise<void> {
+    const team = teams.find(t => t.id === teamId);
+    if (!team) throw new Error('Team not found');
+
+    const existing = team.gameHistory.find(g => g.id === gameId);
+    const updatedHistory = existing
+      ? team.gameHistory.map(g => (g.id === gameId ? { ...g, playerStats } : g))
+      : [...team.gameHistory, { id: gameId, date, playerStats }];
+
+    const updatedTeam = {
+      ...team,
+      gameHistory: updatedHistory,
+      lastModified: Date.now(),
+    };
+
+    await updateTeam(updatedTeam);
+  }
+
   async function updateGameRecord(
     teamId: string,
     gameId: string,
@@ -316,6 +340,7 @@ export function TeamProvider({ children }: { children: ReactNode }) {
     setPlayerSeasonGoals,
     incrementPlayerGoals,
     addGameRecord,
+    upsertGameRecord,
     updateGameRecord,
     deleteGameRecord,
     resetTeamTimers,

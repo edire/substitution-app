@@ -6,8 +6,11 @@ import {
   TouchableOpacity,
   ScrollView,
   Alert,
+  AppState,
 } from 'react-native';
+import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import * as Crypto from 'expo-crypto';
 import { useTeams } from '../../contexts/TeamContext';
 import { colors } from '../../constants/colors';
 import { formatTime, formatDetailedDuration } from '../../utils/time';
@@ -26,7 +29,7 @@ export default function GameScreen() {
     teamId: string;
     config: string;
   }>();
-  const { getTeam, addGameRecord } = useTeams();
+  const { getTeam, upsertGameRecord } = useTeams();
   const router = useRouter();
   const team = getTeam(teamId);
 
@@ -45,7 +48,19 @@ export default function GameScreen() {
   const [playersWhoLeft, setPlayersWhoLeft] = useState<string[]>([]);
 
   const timerIntervalRef = useRef<NodeJS.Timeout | null>(null);
-  const trackingIntervalRef = useRef<NodeJS.Timeout | null>(null);
+  // Wall-clock anchor so we can compute elapsed time correctly even when
+  // JS timers get throttled/paused (app backgrounded, screen off, Doze).
+  const lastTickAtRef = useRef<number>(Date.now());
+  const keepAwakeTag = 'game-timer';
+
+  // Stable game-record identity for continuous in-progress persistence.
+  const gameIdRef = useRef<string>(Crypto.randomUUID());
+  const gameStartedAtRef = useRef<number>(Date.now());
+  // Throttle state: save at most once every SAVE_MIN_INTERVAL_MS, with a
+  // trailing save for any changes that arrived during the cooldown window.
+  const lastSaveAtRef = useRef<number>(0);
+  const pendingSaveTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const latestStatsRef = useRef<PlayerGameStats[]>([]);
 
   // Get absent players for display
   const absentPlayers = team?.players.filter(
@@ -83,63 +98,62 @@ export default function GameScreen() {
     // Cleanup on unmount
     return () => {
       if (timerIntervalRef.current) clearInterval(timerIntervalRef.current);
-      if (trackingIntervalRef.current) clearInterval(trackingIntervalRef.current);
+      deactivateKeepAwake(keepAwakeTag);
     };
   }, []);
 
-  // Timer countdown effect
+  // Unified tick: uses wall-clock delta so we stay accurate across backgrounding,
+  // screen-off, and throttled JS timers. An AppState listener fires an extra tick
+  // when the app returns to foreground so the UI catches up instantly.
   useEffect(() => {
     if (!isTimerRunning) {
       if (timerIntervalRef.current) {
         clearInterval(timerIntervalRef.current);
         timerIntervalRef.current = null;
       }
+      deactivateKeepAwake(keepAwakeTag);
       return;
     }
 
-    timerIntervalRef.current = setInterval(() => {
+    lastTickAtRef.current = Date.now();
+    activateKeepAwakeAsync(keepAwakeTag);
+
+    const tick = () => {
+      const now = Date.now();
+      const elapsedSec = Math.floor((now - lastTickAtRef.current) / 1000);
+      if (elapsedSec <= 0) return;
+      lastTickAtRef.current += elapsedSec * 1000;
+
       setTimerSeconds(prev => {
-        if (prev <= 1) {
-          // Timer hit zero
-          setIsTimerRunning(false);
+        const next = prev - elapsedSec;
+        // Beep and flip to expired state exactly once when crossing zero.
+        if (prev > 0 && next <= 0) {
           setHasTimerExpired(true);
           playBeepSound();
-          return 0;
         }
-        return prev - 1;
+        return next;
       });
-    }, 1000);
+
+      setFieldPlayers(prev =>
+        prev.map(p => ({
+          ...p,
+          currentGameSeconds: p.currentGameSeconds + elapsedSec,
+        }))
+      );
+    };
+
+    timerIntervalRef.current = setInterval(tick, 1000);
+    const appStateSub = AppState.addEventListener('change', state => {
+      if (state === 'active') tick();
+    });
 
     return () => {
       if (timerIntervalRef.current) {
         clearInterval(timerIntervalRef.current);
+        timerIntervalRef.current = null;
       }
-    };
-  }, [isTimerRunning]);
-
-  // Player time tracking effect
-  useEffect(() => {
-    if (!isTimerRunning) {
-      if (trackingIntervalRef.current) {
-        clearInterval(trackingIntervalRef.current);
-        trackingIntervalRef.current = null;
-      }
-      return;
-    }
-
-    trackingIntervalRef.current = setInterval(() => {
-      setFieldPlayers(prev =>
-        prev.map(p => ({
-          ...p,
-          currentGameSeconds: p.currentGameSeconds + 1,
-        }))
-      );
-    }, 1000);
-
-    return () => {
-      if (trackingIntervalRef.current) {
-        clearInterval(trackingIntervalRef.current);
-      }
+      appStateSub.remove();
+      deactivateKeepAwake(keepAwakeTag);
     };
   }, [isTimerRunning]);
 
@@ -159,6 +173,69 @@ export default function GameScreen() {
       setNextSubOut(newSubOut);
     }
   }, [fieldPlayers, benchPlayers, playersWhoLeft]);
+
+  // Continuously persist the in-progress game so stats survive app close/crash
+  // without needing to hit End Game. Writes are throttled to once per 5s, with
+  // an immediate flush when the app backgrounds or the screen unmounts.
+  const SAVE_MIN_INTERVAL_MS = 5000;
+  useEffect(() => {
+    if (!hasStarted) return;
+
+    const allPlayers = [...fieldPlayers, ...benchPlayers];
+    const stats: PlayerGameStats[] = allPlayers.map(p => ({
+      playerId: p.id,
+      playerName: p.name,
+      secondsPlayed: p.currentGameSeconds || 0,
+      goalsScored: p.currentGameGoals || 0,
+    }));
+    latestStatsRef.current = stats;
+
+    const doSave = () => {
+      pendingSaveTimeoutRef.current = null;
+      lastSaveAtRef.current = Date.now();
+      upsertGameRecord(
+        teamId,
+        gameIdRef.current,
+        gameStartedAtRef.current,
+        latestStatsRef.current
+      ).catch(err => console.error('Failed to persist in-progress game:', err));
+    };
+
+    const since = Date.now() - lastSaveAtRef.current;
+    if (pendingSaveTimeoutRef.current) clearTimeout(pendingSaveTimeoutRef.current);
+    if (since >= SAVE_MIN_INTERVAL_MS) {
+      doSave();
+    } else {
+      pendingSaveTimeoutRef.current = setTimeout(doSave, SAVE_MIN_INTERVAL_MS - since);
+    }
+  }, [fieldPlayers, benchPlayers, playersWhoLeft, hasStarted]);
+
+  // Flush pending save immediately on background / unmount so partial state
+  // isn't left unwritten when the OS kills the app.
+  useEffect(() => {
+    const flush = () => {
+      if (pendingSaveTimeoutRef.current) {
+        clearTimeout(pendingSaveTimeoutRef.current);
+        pendingSaveTimeoutRef.current = null;
+      }
+      if (!hasStarted || latestStatsRef.current.length === 0) return;
+      lastSaveAtRef.current = Date.now();
+      upsertGameRecord(
+        teamId,
+        gameIdRef.current,
+        gameStartedAtRef.current,
+        latestStatsRef.current
+      ).catch(err => console.error('Failed to flush in-progress game:', err));
+    };
+
+    const sub = AppState.addEventListener('change', state => {
+      if (state !== 'active') flush();
+    });
+    return () => {
+      sub.remove();
+      flush();
+    };
+  }, [hasStarted, teamId, upsertGameRecord]);
 
   function handleStartStop() {
     if (isTimerRunning) {
@@ -352,14 +429,14 @@ export default function GameScreen() {
               // Stop timer
               setIsTimerRunning(false);
 
+              // Cancel any pending throttled save; we'll write the final state now.
+              if (pendingSaveTimeoutRef.current) {
+                clearTimeout(pendingSaveTimeoutRef.current);
+                pendingSaveTimeoutRef.current = null;
+              }
+
               // Collect all players data
               const allPlayers = [...fieldPlayers, ...benchPlayers];
-
-              console.log('Ending game with players:', allPlayers.map(p => ({
-                name: p.name,
-                seconds: p.currentGameSeconds,
-                goals: p.currentGameGoals,
-              })));
 
               // Create game record with player stats
               const playerGameStats: PlayerGameStats[] = allPlayers.map(player => ({
@@ -369,10 +446,14 @@ export default function GameScreen() {
                 goalsScored: player.currentGameGoals || 0,
               }));
 
-              // Save game record to history - this is the only source of truth
-              console.log('Saving game record with stats:', playerGameStats);
-              await addGameRecord(teamId, playerGameStats);
-              console.log('Game record saved successfully');
+              // Final save to the same in-progress record (upsert keeps the
+              // gameId stable, so we don't create a duplicate).
+              await upsertGameRecord(
+                teamId,
+                gameIdRef.current,
+                gameStartedAtRef.current,
+                playerGameStats
+              );
 
               // Navigate back to home screen
               router.replace('/');
