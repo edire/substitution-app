@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import {
   View,
   Text,
@@ -12,6 +12,7 @@ import {
 import { useRouter } from 'expo-router';
 import { useTeams } from '../contexts/TeamContext';
 import { colors } from '../constants/colors';
+import { radius, shadow, type } from '../constants/theme';
 import { Team } from '../types';
 
 export default function HomeScreen() {
@@ -19,6 +20,7 @@ export default function HomeScreen() {
   const router = useRouter();
   const [isCreateModalVisible, setIsCreateModalVisible] = useState(false);
   const [newTeamName, setNewTeamName] = useState('');
+  const teamNameInputRef = useRef<TextInput>(null);
 
   async function handleCreateTeam() {
     if (!newTeamName.trim()) {
@@ -30,7 +32,7 @@ export default function HomeScreen() {
       const team = await createTeam(newTeamName.trim());
       setNewTeamName('');
       setIsCreateModalVisible(false);
-      router.push(`/team/${team.id}`);
+      router.push(`/team/${team.id}?addPlayers=1`);
     } catch (error) {
       Alert.alert('Error', 'Failed to create team');
     }
@@ -60,7 +62,13 @@ export default function HomeScreen() {
   function renderTeamCard(team: Team) {
     const lastModified = new Date(team.lastModified);
     const daysAgo = Math.floor((Date.now() - team.lastModified) / (1000 * 60 * 60 * 24));
-    const lastModifiedText = daysAgo === 0 ? 'Today' : daysAgo === 1 ? '1 day ago' : `${daysAgo} days ago`;
+    const lastModifiedText = daysAgo === 0 ? 'today' : daysAgo === 1 ? 'yesterday' : `${daysAgo} days ago`;
+    const initials = team.name
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map(word => word[0].toUpperCase())
+      .join('');
 
     return (
       <TouchableOpacity
@@ -68,10 +76,14 @@ export default function HomeScreen() {
         onPress={() => router.push(`/team/${team.id}`)}
         onLongPress={() => handleDeleteTeam(team)}
       >
+        <View style={styles.avatar}>
+          <Text style={styles.avatarText}>{initials}</Text>
+        </View>
         <View style={styles.teamCardContent}>
-          <Text style={styles.teamName}>{team.name}</Text>
-          <Text style={styles.teamInfo}>{team.players.length} players</Text>
-          <Text style={styles.teamDate}>Modified: {lastModifiedText}</Text>
+          <Text style={styles.teamName} numberOfLines={1}>{team.name}</Text>
+          <Text style={styles.teamInfo}>
+            {team.players.length} {team.players.length === 1 ? 'player' : 'players'} · updated {lastModifiedText}
+          </Text>
         </View>
         <Text style={styles.chevron}>›</Text>
       </TouchableOpacity>
@@ -92,13 +104,13 @@ export default function HomeScreen() {
         style={styles.createButton}
         onPress={() => setIsCreateModalVisible(true)}
       >
-        <Text style={styles.createButtonText}>+ Create New Team</Text>
+        <Text style={styles.createButtonText}>＋  New Team</Text>
       </TouchableOpacity>
 
       {teams.length === 0 ? (
         <View style={styles.emptyContainer}>
           <Text style={styles.emptyText}>No teams yet</Text>
-          <Text style={styles.emptySubtext}>Tap "Create New Team" to get started</Text>
+          <Text style={styles.emptySubtext}>Tap "New Team" to get started</Text>
         </View>
       ) : (
         <FlatList
@@ -106,6 +118,8 @@ export default function HomeScreen() {
           keyExtractor={(item) => item.id}
           renderItem={({ item }) => renderTeamCard(item)}
           contentContainerStyle={styles.listContent}
+          ListHeaderComponent={<Text style={styles.sectionTitle}>Your Teams</Text>}
+          ListFooterComponent={<Text style={styles.footerHint}>Long-press a team to delete it</Text>}
         />
       )}
 
@@ -114,16 +128,19 @@ export default function HomeScreen() {
         transparent={true}
         animationType="fade"
         onRequestClose={() => setIsCreateModalVisible(false)}
+        // autoFocus is unreliable inside an Android Modal; focus once it's shown
+        onShow={() => setTimeout(() => teamNameInputRef.current?.focus(), 100)}
       >
         <View style={styles.modalOverlay}>
           <View style={styles.modalContent}>
             <Text style={styles.modalTitle}>Create New Team</Text>
             <TextInput
+              ref={teamNameInputRef}
               style={styles.input}
               placeholder="Team name"
+              placeholderTextColor={colors.textMuted}
               value={newTeamName}
               onChangeText={setNewTeamName}
-              autoFocus={true}
               onSubmitEditing={handleCreateTeam}
             />
             <View style={styles.modalButtons}>
@@ -166,56 +183,75 @@ const styles = StyleSheet.create({
   },
   createButton: {
     backgroundColor: colors.primary,
-    padding: 16,
+    paddingVertical: 15,
     margin: 16,
-    borderRadius: 8,
+    marginBottom: 8,
+    borderRadius: radius.md,
     alignItems: 'center',
+    ...shadow.raised,
   },
   createButtonText: {
+    ...type.button,
     color: colors.textLight,
-    fontSize: 16,
-    fontWeight: 'bold',
   },
   listContent: {
     padding: 16,
-    paddingTop: 0,
+    paddingTop: 12,
+  },
+  sectionTitle: {
+    ...type.overline,
+    marginBottom: 10,
+    marginLeft: 4,
   },
   teamCard: {
     backgroundColor: colors.card,
-    padding: 16,
-    borderRadius: 8,
-    marginBottom: 12,
+    paddingVertical: 14,
+    paddingHorizontal: 14,
+    borderRadius: radius.lg,
+    marginBottom: 10,
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    shadowColor: colors.shadow,
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 4,
-    elevation: 2,
+    ...shadow.card,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+  },
+  avatar: {
+    width: 46,
+    height: 46,
+    borderRadius: 23,
+    backgroundColor: colors.primaryTint,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 14,
+  },
+  avatarText: {
+    fontSize: 17,
+    fontWeight: '700',
+    color: colors.primary,
   },
   teamCardContent: {
     flex: 1,
   },
   teamName: {
-    fontSize: 18,
-    fontWeight: 'bold',
+    fontSize: 17,
+    fontWeight: '600',
     color: colors.text,
-    marginBottom: 4,
+    marginBottom: 3,
   },
   teamInfo: {
-    fontSize: 14,
-    color: colors.textSecondary,
-    marginBottom: 2,
-  },
-  teamDate: {
-    fontSize: 12,
+    fontSize: 13,
     color: colors.textSecondary,
   },
   chevron: {
-    fontSize: 24,
-    color: colors.textSecondary,
+    fontSize: 26,
+    color: colors.textMuted,
     marginLeft: 8,
+  },
+  footerHint: {
+    fontSize: 12,
+    color: colors.textMuted,
+    textAlign: 'center',
+    marginTop: 8,
   },
   emptyContainer: {
     flex: 1,
@@ -224,52 +260,53 @@ const styles = StyleSheet.create({
     padding: 32,
   },
   emptyText: {
-    fontSize: 18,
-    fontWeight: 'bold',
+    ...type.title,
     color: colors.textSecondary,
     marginBottom: 8,
   },
   emptySubtext: {
     fontSize: 14,
-    color: colors.textSecondary,
+    color: colors.textMuted,
     textAlign: 'center',
   },
   modalOverlay: {
     flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.5)',
+    backgroundColor: colors.overlay,
     justifyContent: 'center',
     alignItems: 'center',
   },
   modalContent: {
     backgroundColor: colors.background,
-    borderRadius: 8,
+    borderRadius: radius.xl,
     padding: 24,
-    width: '80%',
+    width: '86%',
     maxWidth: 400,
+    ...shadow.modal,
   },
   modalTitle: {
-    fontSize: 20,
-    fontWeight: 'bold',
+    ...type.title,
     marginBottom: 16,
-    color: colors.text,
   },
   input: {
     borderWidth: 1,
     borderColor: colors.border,
-    borderRadius: 8,
-    padding: 12,
+    backgroundColor: colors.backgroundGray,
+    borderRadius: radius.md,
+    paddingVertical: 13,
+    paddingHorizontal: 14,
     fontSize: 16,
-    marginBottom: 16,
+    color: colors.text,
+    marginBottom: 20,
   },
   modalButtons: {
     flexDirection: 'row',
     justifyContent: 'flex-end',
-    gap: 12,
+    gap: 10,
   },
   modalButton: {
-    paddingVertical: 10,
-    paddingHorizontal: 20,
-    borderRadius: 8,
+    paddingVertical: 12,
+    paddingHorizontal: 22,
+    borderRadius: radius.md,
   },
   cancelButton: {
     backgroundColor: colors.backgroundGray,
@@ -278,11 +315,13 @@ const styles = StyleSheet.create({
     backgroundColor: colors.primary,
   },
   cancelButtonText: {
+    ...type.button,
+    fontSize: 15,
     color: colors.text,
-    fontWeight: 'bold',
   },
   confirmButtonText: {
+    ...type.button,
+    fontSize: 15,
     color: colors.textLight,
-    fontWeight: 'bold',
   },
 });

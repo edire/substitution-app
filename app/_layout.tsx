@@ -1,17 +1,25 @@
 import { Stack } from 'expo-router';
+import { StatusBar } from 'expo-status-bar';
 import { TeamProvider } from '../contexts/TeamContext';
+import { colors } from '../constants/colors';
 
 export default function RootLayout() {
   return (
     <TeamProvider>
+      <StatusBar style="light" />
       <Stack
         screenOptions={{
           headerStyle: {
-            backgroundColor: '#2E7D32',
+            backgroundColor: colors.primaryDark,
           },
-          headerTintColor: '#fff',
+          headerShadowVisible: false,
+          headerTintColor: colors.textLight,
           headerTitleStyle: {
-            fontWeight: 'bold',
+            fontWeight: '600',
+            fontSize: 18,
+          },
+          contentStyle: {
+            backgroundColor: colors.backgroundGray,
           },
         }}
       >

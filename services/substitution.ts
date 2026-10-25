@@ -1,4 +1,4 @@
-import { Player, GameConfig } from '../types';
+import { Player, GameRecord } from '../types';
 
 /**
  * Initialize game positions based on season total time
@@ -29,49 +29,105 @@ export function initializeGamePositions(
  * Calculate who should substitute in and out next
  * - Sub IN: Players from bench with least current game time
  * - Sub OUT: Players from field with most current game time
+ * - With a goalie: the goalie stays on. At a goalie change the new goalie stays
+ *   on (or comes on from the bench, which costs one extra field player) and the
+ *   old goalie joins the outfield players who may come off.
  */
 export function calculateNextSub(
   fieldPlayers: Player[],
   benchPlayers: Player[],
-  fieldPlayerCount: number
+  fieldPlayerCount: number,
+  goalie?: { currentId: string | null; nextId: string | null }
 ): { nextSubIn: Player[]; nextSubOut: Player[] } {
+  const changingTo =
+    goalie?.nextId && goalie.nextId !== goalie.currentId ? goalie.nextId : null;
+  const stayingGoalieId = changingTo ?? goalie?.currentId ?? null;
+  const incomingGoalie = changingTo ? benchPlayers.find(p => p.id === changingTo) : undefined;
+
+  const rotationField = fieldPlayers.filter(p => p.id !== stayingGoalieId);
+  const rotationBench = benchPlayers.filter(p => p.id !== changingTo);
+  const outfieldSpots = goalie ? fieldPlayerCount - 1 : fieldPlayerCount;
+  const extraOut = incomingGoalie ? 1 : 0;
+
   // If bench is empty, no substitutions
-  if (benchPlayers.length === 0) {
+  if (rotationBench.length === 0 && !incomingGoalie) {
     return { nextSubIn: [], nextSubOut: [] };
   }
 
   // Determine how many players will sub
-  const subCount = Math.min(benchPlayers.length, fieldPlayerCount);
+  const subCount = Math.max(
+    0,
+    Math.min(rotationBench.length, outfieldSpots, rotationField.length - extraOut)
+  );
 
-  // WHO SUBS IN: From bench
-  let nextSubIn: Player[];
-  if (benchPlayers.length <= fieldPlayerCount) {
-    // All bench players sub in
-    nextSubIn = [...benchPlayers];
-  } else {
-    // Sort bench by current game time only, ascending
-    const sortedBench = [...benchPlayers].sort((a, b) => {
-      if (a.currentGameSeconds === b.currentGameSeconds) {
-        return a.id.localeCompare(b.id); // Stable sort by ID
-      }
-      return a.currentGameSeconds - b.currentGameSeconds;
-    });
-    // Take first fieldPlayerCount players
-    nextSubIn = sortedBench.slice(0, fieldPlayerCount);
-  }
+  // WHO SUBS IN: bench players with the least current game time
+  const sortedBench = [...rotationBench].sort((a, b) => {
+    if (a.currentGameSeconds === b.currentGameSeconds) {
+      return a.id.localeCompare(b.id); // Stable sort by ID
+    }
+    return a.currentGameSeconds - b.currentGameSeconds;
+  });
+  const nextSubIn = [
+    ...(incomingGoalie ? [incomingGoalie] : []),
+    ...sortedBench.slice(0, subCount),
+  ];
 
   // WHO SUBS OUT: From field
   // Sort by current game time (descending) - longest playing subs out
-  const sortedField = [...fieldPlayers].sort((a, b) => {
+  const sortedField = [...rotationField].sort((a, b) => {
     if (b.currentGameSeconds === a.currentGameSeconds) {
       return a.id.localeCompare(b.id); // Stable sort by ID
     }
     return b.currentGameSeconds - a.currentGameSeconds;
   });
-  // Take first subCount players (those who have played longest)
-  const nextSubOut = sortedField.slice(0, subCount);
+  const nextSubOut = sortedField.slice(0, subCount + extraOut);
 
   return { nextSubIn, nextSubOut };
+}
+
+/**
+ * Pick the next goalie: whoever hasn't been in goal this game, then the least
+ * total goalie time (season + this game, to the minute). Ties are random.
+ * Players marked noGoalie are skipped. Returns null if nobody is eligible.
+ */
+export function pickGoalie(
+  candidates: Player[],
+  seasonGoalieSeconds: Map<string, number>
+): Player | null {
+  const eligible = candidates.filter(p => !p.noGoalie);
+  if (eligible.length === 0) return null;
+
+  const rank = (p: Player) => {
+    const game = p.currentGameGoalieSeconds || 0;
+    const totalMinutes = Math.floor(((seasonGoalieSeconds.get(p.id) || 0) + game) / 60);
+    return [game > 0 ? 1 : 0, totalMinutes];
+  };
+  const best = eligible.reduce((min, p) => {
+    const [a1, a2] = rank(p);
+    const [b1, b2] = rank(min);
+    return a1 < b1 || (a1 === b1 && a2 < b2) ? p : min;
+  });
+  const [best1, best2] = rank(best);
+  const tied = eligible.filter(p => {
+    const [r1, r2] = rank(p);
+    return r1 === best1 && r2 === best2;
+  });
+  return tied[Math.floor(Math.random() * tied.length)];
+}
+
+/** Season goalie seconds per player from game history, leaving out one game (the live one) */
+export function seasonGoalieSeconds(
+  games: GameRecord[],
+  excludeGameId?: string
+): Map<string, number> {
+  const totals = new Map<string, number>();
+  for (const game of games) {
+    if (game.id === excludeGameId) continue;
+    for (const ps of game.playerStats) {
+      if (ps.goalieSeconds) totals.set(ps.playerId, (totals.get(ps.playerId) || 0) + ps.goalieSeconds);
+    }
+  }
+  return totals;
 }
 
 /**
@@ -151,7 +207,7 @@ export function incrementFieldPlayerTimes(fieldPlayers: Player[]): Player[] {
 }
 
 /**
- * Reset current game seconds and goals for all players
+ * Reset current game seconds, goals, assists and saves for all players
  * Call this when starting a new game
  */
 export function resetCurrentGameTimes(players: Player[]): Player[] {
@@ -159,5 +215,8 @@ export function resetCurrentGameTimes(players: Player[]): Player[] {
     ...p,
     currentGameSeconds: 0,
     currentGameGoals: 0,
+    currentGameAssists: 0,
+    currentGameSaves: 0,
+    currentGameGoalieSeconds: 0,
   }));
 }
